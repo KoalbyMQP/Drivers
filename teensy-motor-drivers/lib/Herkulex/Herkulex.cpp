@@ -281,6 +281,9 @@ uint16_t HerkulexClass::collectPosition(int servoID) {
 	if (!verifyInputPacket(inputBuffer, PACKET_LENGTH_BYTES::GETPOS_RESPONSE)){
 		return 0xFFFF; // error flag
 	}
+	if (inputBuffer[3] != servoID) {      // ADD: a valid reply, but from another servo
+		return 0xFFFF;                     // ADD: (a late one), so it is not this servo's position
+	} 
 	return (uint16_t)((inputBuffer[10] << 8) | inputBuffer[9]);
 }
 

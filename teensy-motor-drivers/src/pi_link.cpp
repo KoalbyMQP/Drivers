@@ -11,7 +11,7 @@
 #include <SerialBusManager.h>
 #include <motorDefs.h>
 
-#define USE_IMU 0   // 0 = IMU disconnected: never touch it (Pi config: interface: none). 1 = read the BNO055.
+#define USE_IMU 1   // 0 = IMU disconnected: never touch it (Pi config: interface: none). 1 = read the BNO055.
 
 // Message types (MSG_ prefix so they cannot clash with names in Herkulex.h)
 static const uint8_t MSG_PING = 0x01, MSG_TORQUE = 0x02, MSG_SET_TARGETS = 0x03, MSG_GET_STATE = 0x04;
