@@ -4,6 +4,7 @@
 #include <IMU.h>
 #include <debug.h>
 #include <motorDefs.h>
+#include "VelocityKinematics.h"
 
 void waitForEnter() {
   Serial.println("Press Any key to continue... (Which key is the Any key?)");
@@ -79,6 +80,56 @@ char imuPacket[32];
 
 RPIComs rpi = RPIComs();
 IMU imu1;  // uses sensorID=55 and address=0x28 automatically
+
+// Joint chain used for velocity kinematics: indices into allMotors (left leg, hip -> ankle).
+// Must match the chain that RobotKinematics::forward() models.
+const size_t KIN_CHAIN[] = {0, 1, 2, 3, 4};
+const size_t KIN_CHAIN_LEN = sizeof(KIN_CHAIN) / sizeof(KIN_CHAIN[0]);
+
+float kinPrevAnglesDeg[KIN_CHAIN_LEN] = {0};
+float kinJointVelDegPerSec[KIN_CHAIN_LEN] = {0};
+uint32_t kinPrevMicros = 0;
+bool kinHasPrev = false;
+RobotKinematics::Twist endEffectorVelocity = {{0, 0, 0}, {0, 0, 0}};
+
+// Call after a fresh position read (motorPositionsRaw filled).
+// Estimates joint velocities by finite difference, then maps them to the end-effector twist.
+bool updateVelocityKinematics() {
+  float anglesDeg[KIN_CHAIN_LEN];
+  for (size_t i = 0; i < KIN_CHAIN_LEN; i++) {
+    size_t m = KIN_CHAIN[i];
+    anglesDeg[i] = HerkulexMotor::motorRefRawToDegs(allMotors[m], motorPositionsRaw[m]);
+  }
+
+  uint32_t now = micros();
+  bool ok = false;
+  if (kinHasPrev) {
+    float dt = (now - kinPrevMicros) * 1e-6f;
+    if (dt > 0.0f) {
+      for (size_t i = 0; i < KIN_CHAIN_LEN; i++) {
+        kinJointVelDegPerSec[i] = (anglesDeg[i] - kinPrevAnglesDeg[i]) / dt;
+      }
+      ok = RobotKinematics::velocityForward(anglesDeg, kinJointVelDegPerSec,
+                                            KIN_CHAIN_LEN, endEffectorVelocity);
+    }
+  }
+
+  memcpy(kinPrevAnglesDeg, anglesDeg, sizeof(anglesDeg));
+  kinPrevMicros = now;
+  kinHasPrev = true;
+  return ok;
+}
+
+void printEndEffectorVelocity() {
+  Serial.print("EE vel lin: ");
+  Serial.print(endEffectorVelocity.linear.x); Serial.print(", ");
+  Serial.print(endEffectorVelocity.linear.y); Serial.print(", ");
+  Serial.print(endEffectorVelocity.linear.z);
+  Serial.print("  ang (deg/s): ");
+  Serial.print(endEffectorVelocity.angularDegPerSec.x); Serial.print(", ");
+  Serial.print(endEffectorVelocity.angularDegPerSec.y); Serial.print(", ");
+  Serial.println(endEffectorVelocity.angularDegPerSec.z);
+}
 
 void moveToZeroPositions() {
 
@@ -254,6 +305,7 @@ void setup(){
     Serial.println(motorPositions[i]);
   }
 
+
   // Serial.println("Waiting for any key... ");
   // waitForEnter();
   
@@ -263,6 +315,73 @@ void setup(){
     //while (Serial.available() > 0) Serial.read();  // clear leftover newline
     //jog(n);
   //}
+
+  updateVelocityKinematics();  // seed previous joint angles for velocity estimation
+
+  Serial.println("Waiting for any key... ");
+  waitForEnter();
+}
+
+
+void walkingGait() {
+
+  // left front
+  HerkulexMotor::motorRefQueueMove(allMotors[2],  -40.0);   // left thigh lift
+  HerkulexMotor::motorRefQueueMove(allMotors[3],  -20.0);   // left knee
+  HerkulexMotor::motorRefQueueMove(allMotors[4],  -10.0);   // left ankle
+  HerkulexMotor::motorRefQueueMove(allMotors[11],  30.0);   // left pec
+  HerkulexMotor::motorRefQueueMove(allMotors[16],  7.0);   // shoulder in
+  HerkulexMotor::motorRefQueueMove(allMotors[17], -20.0);   // bicep pos curl
+
+
+  // right back
+  HerkulexMotor::motorRefQueueMove(allMotors[7], -10.0);   // right thigh lift
+  HerkulexMotor::motorRefQueueMove(allMotors[8],   0.0);   // right knee
+  HerkulexMotor::motorRefQueueMove(allMotors[9], -10.0);   // right ankle
+  HerkulexMotor::motorRefQueueMove(allMotors[10], 20.0);   // right pec
+  HerkulexMotor::motorRefQueueMove(allMotors[21], 7.0);   // shoulder out
+  HerkulexMotor::motorRefQueueMove(allMotors[22],  0.0);   // no curl
+  SerialBusManager::actionAll(0.1);
+  delay(0.1);
+
+  // left back
+  HerkulexMotor::motorRefQueueMove(allMotors[3],    0.0);   // left knee
+  HerkulexMotor::motorRefQueueMove(allMotors[2],   30.0);   // left thigh lift
+  HerkulexMotor::motorRefQueueMove(allMotors[4],   -0.0);   // left ankle
+  HerkulexMotor::motorRefQueueMove(allMotors[11], -20.0);   // left pec
+  HerkulexMotor::motorRefQueueMove(allMotors[16], -7.0);   // shoulder out
+  HerkulexMotor::motorRefQueueMove(allMotors[17],  0.0);    //  no curl
+
+  // right front
+  HerkulexMotor::motorRefQueueMove(allMotors[7],   40.0);   // right thigh lift
+  HerkulexMotor::motorRefQueueMove(allMotors[8],   20.0);   // right knee
+  HerkulexMotor::motorRefQueueMove(allMotors[9],   10.0);   // right ankle
+  HerkulexMotor::motorRefQueueMove(allMotors[10], -30.0);   // right pec
+  HerkulexMotor::motorRefQueueMove(allMotors[21], -7.0);   // shoulder out
+  HerkulexMotor::motorRefQueueMove(allMotors[22], -10.0);   // curl in
+  SerialBusManager::actionAll(0.1);
+  delay(0.1);
+}
+
+void standingGait() {
+
+  // left back
+  //HerkulexMotor::motorRefQueueMove(allMotors[3],    0.0);   // left knee
+  //HerkulexMotor::motorRefQueueMove(allMotors[2],   0.0);   // left thigh lift
+  //HerkulexMotor::motorRefQueueMove(allMotors[4],   0.0);   // left ankle
+  //HerkulexMotor::motorRefQueueMove(allMotors[11], 0.0);   // left pec
+  //HerkulexMotor::motorRefQueueMove(allMotors[16], 0.0);   // shoulder out
+  //HerkulexMotor::motorRefQueueMove(allMotors[17],  0.0);    //  no curl
+
+  // right front
+  HerkulexMotor::motorRefQueueMove(allMotors[7],   0.0);   // right thigh lift
+  //HerkulexMotor::motorRefQueueMove(allMotors[8],   0.0);   // right knee
+  //HerkulexMotor::motorRefQueueMove(allMotors[9],   0.0);   // right ankle
+  //HerkulexMotor::motorRefQueueMove(allMotors[10], 0.0);   // right pec
+  //HerkulexMotor::motorRefQueueMove(allMotors[21], 0.0);   // shoulder out
+  //HerkulexMotor::motorRefQueueMove(allMotors[22], 0.0);   // curl in
+  SerialBusManager::actionAll(0.1);
+  delay(0.1);
 }
 
 
@@ -560,6 +679,10 @@ void loop(){
         //   Serial.println(motorPositions[i]);
         // }
 
+        if (updateVelocityKinematics()) {
+          printEndEffectorVelocity();
+        }
+
         imu1.formatPacket(imuPacket, sizeof(imuPacket));
 
         // Serial.print("IMU: ");
@@ -579,8 +702,10 @@ void loop(){
     }
     case(IDLE):
     {
-      
-      Serial.println("Press any key to walk again");
+      for(int i = 0; i < 5; i++){
+        standingGait();
+      }
+      Serial.println("Press any key to stand again");
       waitForEnter();
       break;
     }
